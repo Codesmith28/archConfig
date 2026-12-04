@@ -12,7 +12,7 @@ return {
             javascript = { "prettierd", "prettier", stop_after_first = true },
             typescript = { "prettierd", "prettier", stop_after_first = true },
             json = { "prettierd", "prettier", stop_after_first = true },
-            java = { "google-java-format" },
+            java = { "google-java-format", lsp_format = "prefer" },
             lua = { "stylua" },
             go = { "goimports-reviser", "gofumpt" },
             sh = { "shfmt" },

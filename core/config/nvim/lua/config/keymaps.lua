@@ -63,7 +63,7 @@ if require("config.deps").has_go then
     map("n", "<leader>gsy", "<cmd>GoTagAdd yaml<CR>", { desc = "Add yaml struct tags" })
 end
 
--- Format only git-modified lines (Works for both Conform formatters & LSP/JDTLS)
+-- Format only git-modified lines (Works for both Conform formatters & LSP)
 local function format_modified_lines()
     local gs = package.loaded.gitsigns
     if not gs then
@@ -89,7 +89,6 @@ local function format_modified_lines()
 
             conform.format({
                 async = false, -- Crucial: Blocks execution so line positions update sequentially
-                lsp_format = "fallback", -- Crucial: Forces Java to fall back to your JDTLS XML setup
                 range = {
                     ["start"] = { start_line, 0 },
                     ["end"] = { end_line, 0 },
@@ -100,4 +99,5 @@ local function format_modified_lines()
     vim.notify("Formatted modified lines", vim.log.levels.INFO)
 end
 
+-- format modified lines only
 vim.keymap.set("n", "<leader>mf", format_modified_lines, { desc = "Format modified lines" })

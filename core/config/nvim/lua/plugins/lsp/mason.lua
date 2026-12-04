@@ -38,12 +38,9 @@ return {
                 end
             end
 
-            -- Java
+            -- Java (Lathe manages its own server/debug/test binaries via the build; keep google-java-format as fallback)
             if deps.has_java then
                 vim.list_extend(tools, {
-                    "jdtls",
-                    "java-debug-adapter",
-                    "java-test",
                     "google-java-format",
                 })
             end
@@ -130,9 +127,6 @@ return {
                 ["bacon"] = true,
             }
             local java_tools = {
-                ["jdtls"] = true,
-                ["java-debug-adapter"] = true,
-                ["java-test"] = true,
                 ["google-java-format"] = true,
             }
             local python_tools = {

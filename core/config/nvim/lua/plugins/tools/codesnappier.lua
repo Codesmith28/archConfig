@@ -9,6 +9,7 @@ return {
     dir = local_repo,
     build = "make build_generator",
     main = "codesnappier",
+    event = "VeryLazy",
     cmd = {
       "CodeSnappier",
       "CodeSnappierSave",

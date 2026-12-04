@@ -1,0 +1,291 @@
+local deps = require("config.deps")
+local uv = vim.uv or vim.loop
+
+local BUILD_MARKERS = { "build.gradle", "build.gradle.kts", "pom.xml", "build.xml", "settings.gradle", "settings.gradle.kts" }
+
+--- Update JDTLS project configuration (Maven/Gradle) for every module that has an open buffer.
+--- Asks jdtls for all projects (including non-Java/broken-classpath Gradle/Maven projects whose
+--- Java nature may have been stripped), then maps each loaded buffer to its owning project
+--- (longest normalized real-path prefix).
+
+local function realpath(path)
+    local resolved = uv.fs_realpath(path)
+    if resolved then
+        return resolved
+    end
+    local suffix = {}
+    local cur = path
+    while cur and cur ~= "" do
+        local parent = vim.fs.dirname(cur)
+        if not parent or parent == cur or parent == "." then
+            break
+        end
+        table.insert(suffix, 1, vim.fs.basename(cur))
+        local parent_real = uv.fs_realpath(parent)
+        if parent_real then
+            return parent_real .. "/" .. table.concat(suffix, "/")
+        end
+        cur = parent
+    end
+    return path
+end
+
+local function norm_path(path)
+    return (realpath(path):gsub("\\", "/"))
+end
+
+--- Normalize a file path or file:// URI to a real path with a trailing slash.
+local function norm_dir(p)
+    if type(p) == "table" then
+        p = p.uri or p.path
+    end
+    if type(p) ~= "string" or p == "" then
+        return nil
+    end
+    local path = p:match("^file:") and vim.uri_to_fname((p:gsub("^file:/+", "file:///"))) or p
+    path = norm_path(path)
+    return (path:gsub("/+$", "")) .. "/"
+end
+
+local function update_open_modules(client)
+    if not client or (client.is_stopped and client:is_stopped()) then
+        vim.notify("JDTLS: no active client available", vim.log.levels.WARN)
+        return
+    end
+
+    local function on_projects(err, projects)
+        if err or type(projects) ~= "table" then
+            vim.notify(
+                "JDTLS: could not list projects: " .. (err and err.message or "none found"),
+                vim.log.levels.ERROR
+            )
+            return
+        end
+
+        -- Resolve every project to a normalized directory once.
+        local dirs = {}
+        for _, project in ipairs(projects) do
+            local dir = norm_dir(project)
+            if dir then
+                table.insert(dirs, { dir = dir, uri = type(project) == "table" and project.uri or project })
+            end
+        end
+
+        local found = {} -- project dir -> project entry
+        local fallback_files = {} -- uri -> label (for attached buffers not covered by getAll)
+        for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+            local name = vim.api.nvim_buf_get_name(buf)
+            if vim.api.nvim_buf_is_loaded(buf) and name ~= "" and vim.bo[buf].buftype == "" then
+                local file = norm_path(name)
+                local best
+                for _, project in ipairs(dirs) do
+                    local is_match = file:sub(1, #project.dir) == project.dir or (file .. "/") == project.dir
+                    if is_match and (not best or #project.dir > #best.dir) then
+                        best = project
+                    end
+                end
+                if best then
+                    found[best.dir] = best
+                elseif client.attached_buffers and client.attached_buffers[buf] then
+                    local mod_root = vim.fs.root(file, BUILD_MARKERS)
+                    local uri = mod_root and vim.uri_from_fname(mod_root) or vim.uri_from_bufnr(buf)
+                    fallback_files[uri] = vim.fs.basename(mod_root or vim.fs.dirname(file))
+                end
+            end
+        end
+
+        local identifiers = {}
+        local seen_uris = {}
+        local names = {}
+        for dir, project in pairs(found) do
+            if not seen_uris[project.uri] then
+                seen_uris[project.uri] = true
+                table.insert(identifiers, { uri = project.uri })
+                table.insert(names, vim.fs.basename((dir:gsub("/$", ""))))
+            end
+        end
+        for uri, label in pairs(fallback_files) do
+            if not seen_uris[uri] then
+                seen_uris[uri] = true
+                table.insert(identifiers, { uri = uri })
+                table.insert(names, label)
+            end
+        end
+
+        if #identifiers == 0 then
+            vim.notify(
+                ("JDTLS: no open buffers belong to a known module (jdtls returned %d projects, e.g. %s)"):format(
+                    #dirs,
+                    dirs[1] and dirs[1].dir or "none"
+                ),
+                vim.log.levels.WARN
+            )
+            return
+        end
+
+        table.sort(identifiers, function(a, b)
+            return a.uri < b.uri
+        end)
+        table.sort(names)
+        client:notify("java/projectConfigurationsUpdate", { identifiers = identifiers })
+        vim.notify("JDTLS: updating config for " .. table.concat(names, ", "), vim.log.levels.INFO)
+    end
+
+    -- Include non-Java projects so Gradle/Maven modules whose Java nature was stripped (e.g.
+    -- missing .classpath after an interrupted sync) are still returned and can be re-synced.
+    -- JDTLS JSONUtility.toModel requires options in ExecuteCommandParams.arguments as a JSON string.
+    client:request("workspace/executeCommand", {
+        command = "java.project.getAll",
+        arguments = { vim.fn.json_encode({ includeNonJava = true }) },
+    }, function(err, projects)
+        if err then
+            client:request("workspace/executeCommand", { command = "java.project.getAll" }, on_projects)
+            return
+        end
+        on_projects(nil, projects)
+    end)
+end
+
+return {
+    {
+        "mfussenegger/nvim-jdtls",
+        enabled = deps.has_java,
+        -- Merges with LazyVim's official Java Extra
+        opts = function(_, opts)
+            local total_mem_gb = math.floor((vim.uv.get_total_memory() or 0) / (1024 ^ 3))
+            local cpu_count = #(vim.uv.cpu_info() or {})
+            if cpu_count == 0 then
+                cpu_count = 4
+            end
+
+            local xms = total_mem_gb >= 24 and "2G" or "1G"
+            local xmx = total_mem_gb >= 24 and "8G" or (total_mem_gb >= 16 and "6G" or "4G")
+            local max_builds = math.max(4, math.min(8, math.floor(cpu_count * 0.75)))
+
+            -- Performance: allocate sufficient heap/threads and disable main class scanning on large projects
+            opts.dap_main = false
+            opts.cmd = opts.cmd or { vim.fn.exepath("jdtls") }
+            vim.list_extend(opts.cmd, {
+                "--jvm-arg=-Xms" .. xms,
+                "--jvm-arg=-Xmx" .. xmx,
+                "--jvm-arg=-XX:+UseG1GC",
+                "--jvm-arg=-XX:+UseStringDeduplication",
+                -- JDTLS reads this via System.getProperty() in JLSFsUtils (not via LSP settings)
+                -- and defaults to true when unset; keeps .project/.classpath/.settings in -data.
+                "--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false",
+            })
+
+            opts.settings = opts.settings or {}
+            opts.settings.java = vim.tbl_deep_extend("force", opts.settings.java or {}, {
+                -- Performance optimizations: disable heavy background building and codelens
+                autobuild = { enabled = false },
+                maxConcurrentBuilds = max_builds,
+
+                -- CodeLens is a major performance bottleneck on large multi-module codebases
+                referencesCodeLens = { enabled = false },
+                implementationsCodeLens = { enabled = false },
+
+                -- Runtimes configuration matching installed JDKs (dynamically detected)
+                configuration = {
+                    runtimes = (function()
+                        local runtimes = {}
+                        local candidates = {
+                            {
+                                name = "JavaSE-21",
+                                paths = {
+                                    "/usr/lib/jvm/java-21-openjdk-amd64",
+                                    "/usr/lib/jvm/java-21-openjdk",
+                                    "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home",
+                                },
+                            },
+                            {
+                                name = "JavaSE-17",
+                                paths = { "/usr/lib/jvm/java-17-openjdk-amd64", "/usr/lib/jvm/java-17-openjdk" },
+                            },
+                            {
+                                name = "JavaSE-11",
+                                paths = {
+                                    "/usr/lib/jvm/java-11-openjdk-amd64",
+                                    "/usr/lib/jvm/java-11-openjdk",
+                                    "/opt/homebrew/opt/openjdk@11/libexec/openjdk.jdk/Contents/Home",
+                                },
+                            },
+                        }
+                        for _, item in ipairs(candidates) do
+                            for _, p in ipairs(item.paths) do
+                                if vim.fn.isdirectory(p) == 1 then
+                                    table.insert(runtimes, { name = item.name, path = p })
+                                    break
+                                end
+                            end
+                        end
+                        return #runtimes > 0 and runtimes or nil
+                    end)(),
+                },
+
+                -- Disable heavy whole-project nullness flow analysis
+                nullAnalysis = { mode = "disabled" },
+
+                -- Organize imports (match IntelliJ behavior: no wildcard imports)
+                sources = {
+                    organizeImports = {
+                        starThreshold = 99,
+                        staticStarThreshold = 99,
+                    },
+                },
+                format = { enabled = false }, -- Let Conform + google-java-format handle formatting
+
+                -- Full Max-Verbosity Inlay Hints (No exclusions)
+                inlayHints = {
+                    parameterNames = {
+                        enabled = "all",
+                        exclusions = {},
+                    },
+                    parameterTypes = { enabled = true },
+                    variableTypes = { enabled = true },
+                    propertyDeclarationTypes = { enabled = true },
+                    functionLikeReturnTypes = { enabled = true },
+                },
+            })
+
+            -- Attach handler: Disable JDTLS format capabilities & register project config keymap
+            local old_on_attach = opts.on_attach
+            opts.on_attach = function(client_or_args, bufnr)
+                if old_on_attach then
+                    old_on_attach(client_or_args, bufnr)
+                end
+
+                local client, buf
+                if type(client_or_args) == "table" and client_or_args.data and client_or_args.data.client_id then
+                    client = vim.lsp.get_client_by_id(client_or_args.data.client_id)
+                    buf = client_or_args.buf
+                else
+                    client = client_or_args
+                    buf = bufnr
+                end
+
+                if client and client.name == "jdtls" then
+                    -- DISABLE JDTLS formatting so Conform.nvim handles formatting via google-java-format (--aosp)
+                    client.server_capabilities.documentFormattingProvider = false
+                    client.server_capabilities.documentRangeFormattingProvider = false
+
+                    if buf then
+                        -- Enforce full Inlay Hinting on Java buffer
+                        if vim.lsp.inlay_hint then
+                            vim.lsp.inlay_hint.enable(true, { bufnr = buf })
+                        end
+
+                        vim.keymap.set("n", "<leader>cu", function()
+                            -- NOTE: don't use jdtls.update_project_config(): it is legacy and sends a request where
+                            -- current jdtls expects a notification -> "Internal error".
+                            local active = vim.lsp.get_clients({ bufnr = buf, name = "jdtls" })[1] or client
+                            update_open_modules(active)
+                        end, { buffer = buf, desc = "Update JDTLS Config (open modules)" })
+                    end
+                end
+            end
+
+            return opts
+        end,
+    },
+}

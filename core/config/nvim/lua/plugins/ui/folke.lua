@@ -75,7 +75,7 @@ return {
                         layout = {
                             layout = {
                                 position = "right",
-                                width = 0.23,
+                                width = 0.3,
                             },
                         },
                         hidden = true,

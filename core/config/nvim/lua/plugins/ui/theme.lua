@@ -68,13 +68,23 @@ return {
     --         transparent = "true"
     --     },
     -- },
+    -- lua/plugins/rose-pine.lua
 
     {
-        "LazyVim/LazyVim",
-        opts = {
-            -- colorscheme = "gruvbox_v2",
-            -- colorscheme = "catppuccin-mocha",
-            colorscheme = "tokyonight-night",
-        },
+        "f-person/auto-dark-mode.nvim",
+        -- priority = 1000,
+        config = function()
+            require("auto-dark-mode").setup({
+                update_interval = 500,
+                set_dark_mode = function()
+                    vim.api.nvim_set_option_value("background", "dark", {})
+                    vim.cmd("colorscheme tokyonight-night")
+                end,
+                set_light_mode = function()
+                    vim.api.nvim_set_option_value("background", "light", {})
+                    vim.cmd("colorscheme tokyonight-day")
+                end,
+            })
+        end,
     },
 }

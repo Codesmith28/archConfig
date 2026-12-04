@@ -73,7 +73,7 @@ o.ignorecase = true
 o.smartcase = true
 
 -- Global Behavior Flags
-vim.g.autoformat = true
+vim.g.autoformat = false
 
 -- Disable swap files to avoid conflicts, file locks, and freezes when opening
 -- the same file across multiple Neovim instances. Persistent undo ('undofile') is
