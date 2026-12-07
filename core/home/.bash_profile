@@ -12,6 +12,13 @@ if [ -f "$HOME/.bashrc" ] && [ -z "$BASHRC_SOURCED" ]; then
 fi
 
 
-# Ensure ~/.local/bin is available in login shells
-export PATH="$HOME/.local/bin:$PATH"
-. "$HOME/.cargo/env"
+# Ensure ~/.local/bin is available in login shells without duplicating entries
+if [ -d "$HOME/.local/bin" ]; then
+    case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) export PATH="$HOME/.local/bin:$PATH" ;;
+    esac
+fi
+if [ -f "$HOME/.cargo/env" ]; then
+    . "$HOME/.cargo/env"
+fi

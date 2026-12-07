@@ -8,11 +8,27 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN_DIR="${ARCHCONFIG_BIN_DIR:-"$HOME/.local/bin"}"
+
+_prepend_path_if_missing() {
+    local dir="$1"
+    [ -d "$dir" ] || return 0
+    case ":$PATH:" in
+        *":$dir:"*) ;;
+        *) export PATH="$dir:$PATH" ;;
+    esac
+}
+
+_prepend_path_if_missing "$BIN_DIR"
 
 echo "==> Setting up archConfig universal core dependencies..."
 if [ -f "$DIR/scripts/setup_shell_dependencies.sh" ]; then
     bash "$DIR/scripts/setup_shell_dependencies.sh" "$@"
 fi
+
+# Refresh PATH with newly created user-space binary directories for downstream setup
+_prepend_path_if_missing "$BIN_DIR"
+_prepend_path_if_missing "$HOME/.fzf/bin"
 
 echo "==> Setting up archConfig universal shell environments (Zsh / Fish)..."
 # Non-blocking Zsh environment setup (skipped gracefully if zsh is not installed)

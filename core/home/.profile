@@ -75,6 +75,22 @@ if [ -f "$HOME/.config/work/work.sh" ]; then
     . "$HOME/.config/work/work.sh"
 fi
 
+# Ensure uv / user binary directories are on PATH without duplicating entries
+for _bin_dir in \
+    "$HOME/.local/bin" \
+    "${XDG_BIN_HOME:-}" \
+    "${ARCHCONFIG_BIN_DIR:-}" \
+    "${UV_TOOL_BIN_DIR:-}"; do
+    if [ -n "$_bin_dir" ] && [ -d "$_bin_dir" ]; then
+        case ":$PATH:" in
+        *":$_bin_dir:"*) ;;
+        *) PATH="$_bin_dir:$PATH" ;;
+        esac
+    fi
+done
+unset _bin_dir
+export PATH
+
 # ------------------------------------------------------------------------------
 # 5. Centralized Shell Reload Helper & Interactive Shell Handoff
 # ------------------------------------------------------------------------------
@@ -108,6 +124,3 @@ elif [ -n "$ZSH_VERSION" ] && [ -z "$_SOURCING_ZSHRC" ]; then
 fi
 
 unset _SOURCING_PROFILE
-
-# Ensure ~/.local/bin is available in POSIX environment
-export PATH="$HOME/.local/bin:$PATH"

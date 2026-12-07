@@ -29,6 +29,17 @@ set -euo pipefail
 BIN_DIR="${ARCHCONFIG_BIN_DIR:-"$HOME/.local/bin"}"
 mkdir -p "$BIN_DIR"
 
+# Ensure BIN_DIR is on PATH during setup so existing and newly installed tools
+# (e.g. uv, starship) are discovered consistently even before ~/.profile is reloaded.
+case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) export PATH="$BIN_DIR:$PATH" ;;
+esac
+
+# Align uv tool and managed Python executable directories with BIN_DIR
+export UV_TOOL_BIN_DIR="${UV_TOOL_BIN_DIR:-"$BIN_DIR"}"
+export UV_PYTHON_BIN_DIR="${UV_PYTHON_BIN_DIR:-"$BIN_DIR"}"
+
 UPDATE=false
 REQUESTED_TOOLS=()
 
@@ -116,6 +127,28 @@ download_file() {
         wget -qO "$output" "$url"
     else
         echo "  ❌ Error: Neither curl nor wget was found. Cannot download $url" >&2
+        return 1
+    fi
+}
+
+has_working_python3() {
+    local py3
+    py3="$(command -v python3 2>/dev/null || true)"
+    [ -n "$py3" ] || return 1
+    # Avoid triggering macOS Xcode Command Line Tools GUI prompt when CLT is absent
+    if [ "$OS" = "Darwin" ] && [ "$py3" = "/usr/bin/python3" ]; then
+        xcode-select -p >/dev/null 2>&1 || return 1
+    fi
+    "$py3" -c 'import sys' >/dev/null 2>&1
+}
+
+install_uv_standalone() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$BIN_DIR" UV_NO_MODIFY_PATH=1 sh
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO- https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$BIN_DIR" UV_NO_MODIFY_PATH=1 sh
+    else
+        echo "  ❌ Error: Neither curl nor wget was found. Cannot install uv." >&2
         return 1
     fi
 }
@@ -296,16 +329,63 @@ fi
 if should_process "uv"; then
     echo ""
     echo "==> Checking uv..."
-    if command -v uv >/dev/null 2>&1 && [ "$UPDATE" = false ]; then
-        echo "  ✓ uv is already installed at $(command -v uv) ($(uv --version 2>/dev/null || echo 'unknown version'))"
-    else
-        echo "  → Installing / updating uv via official installer..."
-        if command -v curl >/dev/null 2>&1; then
-            curl -LsSf https://astral.sh/uv/install.sh | sh
-        elif command -v wget >/dev/null 2>&1; then
-            wget -qO- https://astral.sh/uv/install.sh | sh
+    UV_BIN=""
+    if [ -x "$BIN_DIR/uv" ]; then
+        UV_BIN="$BIN_DIR/uv"
+    elif command -v uv >/dev/null 2>&1; then
+        UV_BIN="$(command -v uv)"
+    fi
+
+    if [ -n "$UV_BIN" ] && [ "$UPDATE" = false ]; then
+        echo "  ✓ uv is already installed at $UV_BIN ($("$UV_BIN" --version 2>/dev/null || echo 'unknown version'))"
+    elif [ -x "$BIN_DIR/uv" ] && [ "$UPDATE" = true ]; then
+        echo "  → Updating uv in $BIN_DIR via 'uv self update'..."
+        if ! "$BIN_DIR/uv" self update; then
+            echo "  → Fallback: updating uv in $BIN_DIR via official installer..."
+            install_uv_standalone
         fi
-        echo "  ✓ uv ready: $("$BIN_DIR/uv" --version 2>/dev/null || uv --version 2>/dev/null || echo 'installed')"
+        UV_BIN="$BIN_DIR/uv"
+    else
+        if [ -n "$UV_BIN" ] && [ "$UPDATE" = true ]; then
+            echo "  → Installing standalone uv into $BIN_DIR (replacing external $UV_BIN)..."
+        else
+            echo "  → Installing uv into $BIN_DIR via official installer..."
+        fi
+        install_uv_standalone
+        if [ -x "$BIN_DIR/uv" ]; then
+            UV_BIN="$BIN_DIR/uv"
+        elif command -v uv >/dev/null 2>&1; then
+            UV_BIN="$(command -v uv)"
+        fi
+    fi
+
+    if [ -n "$UV_BIN" ] && [ -x "$UV_BIN" ]; then
+        echo "  ✓ uv ready: $("$UV_BIN" --version 2>/dev/null || echo 'installed') ($UV_BIN)"
+        if [ -x "$BIN_DIR/uvx" ]; then
+            echo "  ✓ uvx available at $BIN_DIR/uvx"
+        elif command -v uvx >/dev/null 2>&1; then
+            echo "  ✓ uvx available at $(command -v uvx)"
+        fi
+
+        MANAGED_PY_LIST="$("$UV_BIN" python list --only-installed --managed-python 2>/dev/null || true)"
+        if [ -n "$MANAGED_PY_LIST" ]; then
+            if [ "$UPDATE" = true ]; then
+                echo "  → Upgrading uv-managed Python installations..."
+                "$UV_BIN" python upgrade || echo "  ⚠️ Warning: uv python upgrade encountered a warning (continuing)."
+            else
+                MANAGED_PY="$(printf '%s\n' "$MANAGED_PY_LIST" | awk 'NR==1 {print $1}')"
+                echo "  ✓ uv-managed Python ready: $MANAGED_PY"
+            fi
+        else
+            echo "  → Bootstrapping uv-managed Python..."
+            if has_working_python3; then
+                "$UV_BIN" python install || echo "  ⚠️ Warning: Failed to install uv-managed Python (continuing)."
+            else
+                "$UV_BIN" python install --default || echo "  ⚠️ Warning: Failed to install uv-managed Python (continuing)."
+            fi
+        fi
+    else
+        echo "  ⚠️ Warning: uv binary not found in $BIN_DIR or PATH after installation."
     fi
 fi
 
@@ -450,6 +530,10 @@ echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "  ✅ archConfig universal core dependencies check completed!"
 echo "  • Binaries located in: $BIN_DIR and ~/.fzf/bin"
-echo "  • Both paths are configured in ~/.profile"
+if [ "$BIN_DIR" = "$HOME/.local/bin" ]; then
+    echo "  • Both paths (plus uv tools/Python bins) are configured in ~/.profile"
+else
+    echo "  • Ensure $BIN_DIR is in PATH (default ~/.local/bin is configured in ~/.profile)"
+fi
 echo "  • In existing shells, run: sourcep"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

@@ -29,8 +29,8 @@ M.has_scala = has_exec("scala")
 -- C/C++: requires clang, clang++, gcc, g++, or clangd
 M.has_cpp = has_exec("clang") or has_exec("clang++") or has_exec("gcc") or has_exec("g++") or has_exec("clangd")
 
--- Python: requires python3 or python
-M.has_python = has_exec("python3") or has_exec("python")
+-- Python: requires python3, python, or uv
+M.has_python = has_exec("python3") or has_exec("python") or has_exec("uv") or has_exec(vim.fn.expand("~/.local/bin/uv"))
 
 -- Node/JavaScript/TypeScript: requires node or npm
 M.has_node = has_exec("node") or has_exec("npm")

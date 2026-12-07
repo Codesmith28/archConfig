@@ -235,19 +235,37 @@ if [ -s "$NVM_DIR/bash_completion" ]; then
     command -v zsh-defer >/dev/null 2>&1 && zsh-defer source "$NVM_DIR/bash_completion" || source "$NVM_DIR/bash_completion"
 fi
 
-# Pyenv
-if [ -d "$HOME/.pyenv" ] || command -v pyenv >/dev/null 2>&1; then
-    export PYENV_ROOT="${PYENV_ROOT:-$HOME/.pyenv}"
-    [ -d "$PYENV_ROOT/bin" ] && export PATH="$PYENV_ROOT/bin:$PATH"
-    if command -v pyenv >/dev/null 2>&1; then
-        if command -v zsh-defer >/dev/null 2>&1; then
-            zsh-defer eval "$(pyenv init --path)"
-            zsh-defer eval "$(pyenv init -)"
-        else
-            eval "$(pyenv init --path)"
-            eval "$(pyenv init -)"
+# uv (Astral Python package & project manager)
+if [ -n "${UV_TOOL_BIN_DIR:-}" ] && [ -d "$UV_TOOL_BIN_DIR" ] && [[ ":$PATH:" != *":$UV_TOOL_BIN_DIR:"* ]]; then
+    export PATH="$UV_TOOL_BIN_DIR:$PATH"
+fi
+if command -v uv >/dev/null 2>&1; then
+    _uv_comp_dir="${XDG_CACHE_HOME:-$HOME/.cache}/archconfig/zsh-completions"
+    for _uv_cmd in uv uvx; do
+        _uv_bin="$(whence -p "$_uv_cmd" 2>/dev/null || true)"
+        [ -n "$_uv_bin" ] || continue
+        _uv_comp="$_uv_comp_dir/_${_uv_cmd}"
+        if [ ! -s "$_uv_comp" ] || [ "$_uv_bin" -nt "$_uv_comp" ]; then
+            mkdir -p "$_uv_comp_dir" 2>/dev/null || true
+            if [ "$_uv_cmd" = "uv" ]; then
+                uv generate-shell-completion zsh
+            else
+                uvx --generate-shell-completion zsh
+            fi >| "$_uv_comp.tmp" 2>/dev/null
+            if [ -s "$_uv_comp.tmp" ]; then
+                mv -f "$_uv_comp.tmp" "$_uv_comp"
+                unfunction "_${_uv_cmd}" 2>/dev/null || true
+            else
+                rm -f "$_uv_comp.tmp"
+            fi
         fi
-    fi
+        if [ -s "$_uv_comp" ]; then
+            (( ${fpath[(Ie)$_uv_comp_dir]} )) || fpath=("$_uv_comp_dir" $fpath)
+            autoload -Uz "_${_uv_cmd}"
+            (( $+functions[compdef] )) && compdef "_${_uv_cmd}" "$_uv_cmd"
+        fi
+    done
+    unset _uv_comp_dir _uv_cmd _uv_bin _uv_comp
 fi
 
 # Go
@@ -273,6 +291,6 @@ fi
 [ -f "$HOME/.zshrc.local" ] && source "$HOME/.zshrc.local"
 
 # Ensure ~/.local/bin is present in PATH
-if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
+if [ -d "$HOME/.local/bin" ] && [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
     export PATH="$HOME/.local/bin:$PATH"
 fi

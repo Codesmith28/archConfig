@@ -36,7 +36,28 @@ alias cf='clear && fastfetch'
 # ------------------------------------------------------------------------------
 alias sourceb='source ~/.bashrc'
 alias sourcez='source ~/.zshrc'
-alias source_venv='source ./venv/bin/activate'
+
+# Activate Python virtual environment (.venv from uv, falling back to legacy venv)
+unalias source_venv 2>/dev/null || true
+source_venv() {
+    local venv_dir="${1:-}"
+    if [ -n "$venv_dir" ]; then
+        if [ -f "$venv_dir/bin/activate" ]; then
+            . "$venv_dir/bin/activate"
+            return 0
+        fi
+        echo "Virtual environment not found at: $venv_dir/bin/activate" >&2
+        return 1
+    fi
+    if [ -f ".venv/bin/activate" ]; then
+        . ".venv/bin/activate"
+    elif [ -f "venv/bin/activate" ]; then
+        . "venv/bin/activate"
+    else
+        echo "No .venv or venv directory found in $PWD" >&2
+        return 1
+    fi
+}
 
 # Universal Shell Reload Helper (Shell-agnostic)
 unalias source_p 2>/dev/null || true

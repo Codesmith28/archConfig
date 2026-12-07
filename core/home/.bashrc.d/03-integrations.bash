@@ -56,3 +56,32 @@ if command -v zoxide >/dev/null 2>&1; then
     }
     alias cdi='zi'
 fi
+
+# ------------------------------------------------------------------------------
+# uv / uvx (Astral Python package & project manager)
+# ------------------------------------------------------------------------------
+if [ -n "$BASH_VERSION" ] && ! shopt -oq posix; then
+    _uv_comp_dir="${XDG_CACHE_HOME:-$HOME/.cache}/archconfig/completions"
+    for _uv_cmd in uv uvx; do
+        _uv_bin="$(type -P "$_uv_cmd" 2>/dev/null || true)"
+        [ -n "$_uv_bin" ] || continue
+        _uv_comp="$_uv_comp_dir/${_uv_cmd}.bash"
+        if [ ! -s "$_uv_comp" ] || [ "$_uv_bin" -nt "$_uv_comp" ]; then
+            mkdir -p "$_uv_comp_dir" 2>/dev/null || true
+            if [ "$_uv_cmd" = "uv" ]; then
+                uv generate-shell-completion bash
+            else
+                uvx --generate-shell-completion bash
+            fi >| "$_uv_comp.tmp" 2>/dev/null
+            if [ -s "$_uv_comp.tmp" ]; then
+                mv -f "$_uv_comp.tmp" "$_uv_comp"
+            else
+                rm -f "$_uv_comp.tmp"
+            fi
+        fi
+        if [ -s "$_uv_comp" ]; then
+            . "$_uv_comp"
+        fi
+    done
+    unset _uv_comp_dir _uv_cmd _uv_bin _uv_comp
+fi

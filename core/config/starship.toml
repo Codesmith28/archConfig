@@ -41,5 +41,18 @@ format = "[$hostname]($style) | "
 style = "bold yellow"
 
 [python]
-format = '[$symbol$pyenv_prefix($version )(\($virtualenv\) )]($style)'
+format = '[$symbol($version )(\($virtualenv\) )]($style)'
 style = "bold green"
+python_binary = [".venv/bin/python", "python3", "python"]
+detect_files = [
+    "uv.lock",
+    "pyproject.toml",
+    ".python-version",
+    "requirements.txt",
+    "Pipfile",
+    "tox.ini",
+    "setup.py",
+    "__init__.py",
+]
+detect_folders = [".venv", "venv"]
+generic_venv_names = [".venv", "venv"]
