@@ -58,17 +58,9 @@ return {
         },
     },
 
-    -- {
-    --     "Codesmith28/gruvbox_v2.nvim",
-    --     dir = "~/personal/Projects/gruvbox_v2.nvim", -- <--- test local repo
-    --     lazy = false,
-    --     priority = 1000,
-    --     opts = {
-    --         contrast = "hard",
-    --         transparent = "true"
-    --     },
-    -- },
-    -- lua/plugins/rose-pine.lua
+    {
+        "bergholmm/cursor-dark.nvim",
+    },
 
     {
         "f-person/auto-dark-mode.nvim",
@@ -78,7 +70,8 @@ return {
                 update_interval = 500,
                 set_dark_mode = function()
                     vim.api.nvim_set_option_value("background", "dark", {})
-                    vim.cmd("colorscheme tokyonight-night")
+                    -- vim.cmd("colorscheme tokyonight-night")
+                    vim.cmd("colorscheme cursor-dark")
                 end,
                 set_light_mode = function()
                     vim.api.nvim_set_option_value("background", "light", {})

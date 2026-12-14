@@ -101,3 +101,23 @@ end
 
 -- format modified lines only
 vim.keymap.set("n", "<leader>mf", format_modified_lines, { desc = "Format modified lines" })
+
+-- Neovim 0.13+ built-in multicursor: LazyVim maps <C-l> to <C-w>l (right window),
+-- shadowing Neovim's default <C-L> multicursor clear. Keep <C-l> for windows and
+-- expose multicursor clearing on <leader>Q as well as LazyVim's <leader>ur redraw map.
+if vim.fn.has("nvim-0.13") == 1 then
+    local mc_ns = vim.api.nvim_create_namespace("nvim.multicursor")
+
+    map("n", "<leader>Q", function()
+        vim.api.nvim_buf_clear_namespace(0, mc_ns, 0, -1)
+    end, { desc = "Clear Multicursors" })
+
+    map(
+        "n",
+        "<leader>ur",
+        "<Cmd>nohlsearch<Bar>diffupdate"
+            .. '<Bar>call nvim_buf_clear_namespace(0, nvim_create_namespace("nvim.multicursor"), 0, -1)'
+            .. "<Bar>normal! <C-L><CR>",
+        { desc = "Redraw / Clear hlsearch / Diff Update / Clear Multicursors" }
+    )
+end

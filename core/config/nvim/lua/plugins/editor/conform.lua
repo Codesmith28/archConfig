@@ -15,6 +15,8 @@ return {
             java = { "google-java-format", lsp_format = "prefer" },
             lua = { "stylua" },
             go = { "goimports-reviser", "gofumpt" },
+            -- rust = { "rustfmt" },
+            rust = { lsp_format = "prefer", name = "rust-analyzer" },
             sh = { "shfmt" },
             bash = { "shfmt" },
             ["_"] = { "trim_whitespace" },

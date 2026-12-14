@@ -7,7 +7,7 @@ return {
     "Codesmith28/CodeSnappier.nvim",
     name = "codesnappier.nvim",
     dir = local_repo,
-    build = "make build_generator",
+    build = "if [ -d /usr/lib/openssl-3/pkgconfig ]; then PKG_CONFIG_PATH=/usr/lib/openssl-3/pkgconfig OPENSSL_INCLUDE_DIR=/usr/include/openssl-3 OPENSSL_LIB_DIR=/usr/lib/openssl-3 make build_generator; else make build_generator; fi",
     main = "codesnappier",
     event = "VeryLazy",
     cmd = {
