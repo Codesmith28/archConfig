@@ -189,8 +189,6 @@ if command -v fzf >/dev/null 2>&1; then
         export FZF_ALT_C_COMMAND='fdfind --type d --hidden --exclude .git'
     fi
 
-    export FZF_DEFAULT_OPTS='--height 40% --layout=reverse --border --inline-info'
-
     if fzf --zsh >/dev/null 2>&1; then
         eval "$(fzf --zsh)"
     elif [ -f "$HOME/.fzf.zsh" ]; then
