@@ -24,6 +24,22 @@ local function resolve_jdtls_bin()
     return nil
 end
 
+--- Resolve a Java 25+ executable for running the jdtls server itself (distinct from project JAVA_HOME).
+local function resolve_jdtls_java_bin()
+    local candidates = {
+        "/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home/bin/java",
+        "/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home/bin/java",
+        "/usr/lib/jvm/java-25-openjdk-amd64/bin/java",
+        "/usr/lib/jvm/java-25-openjdk/bin/java",
+    }
+    for _, path in ipairs(candidates) do
+        if vim.fn.executable(path) == 1 then
+            return path
+        end
+    end
+    return nil
+end
+
 local function detect_java_runtimes()
     local runtimes = {}
     local candidates = {
@@ -66,6 +82,7 @@ local function build_jdtls_server_config()
     end
 
     local lombok_jar = vim.fn.stdpath("data") .. "/mason/share/jdtls/lombok.jar"
+    local jdtls_java_bin = resolve_jdtls_java_bin()
     local base_handlers = vim.lsp.handlers
 
     return {
@@ -87,6 +104,10 @@ local function build_jdtls_server_config()
                 "--jvm-arg=-XX:+UseStringDeduplication",
                 "--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false",
             }
+            if jdtls_java_bin then
+                table.insert(cmd, "--java-executable")
+                table.insert(cmd, jdtls_java_bin)
+            end
             if vim.fn.filereadable(lombok_jar) == 1 then
                 table.insert(cmd, "--jvm-arg=-javaagent:" .. lombok_jar)
             end
@@ -113,8 +134,18 @@ local function build_jdtls_server_config()
             }
         end,
         handlers = {
-            -- Suppress all jdtls diagnostics; Lathe owns diagnostics
-            ["textDocument/publishDiagnostics"] = function() end,
+            -- Lathe owns diagnostics, except unused imports: Lathe's scanner only flags unused
+            -- declarations, so keep jdtls's "The import X is never used" and drop everything else.
+            ["textDocument/publishDiagnostics"] = function(err, result, ctx, config)
+                if type(result) == "table" and type(result.diagnostics) == "table" then
+                    result = vim.tbl_extend("force", result, {
+                        diagnostics = vim.tbl_filter(function(d)
+                            return type(d.message) == "string" and d.message:match("^The import .+ is never used$") ~= nil
+                        end, result.diagnostics),
+                    })
+                end
+                return base_handlers["textDocument/publishDiagnostics"](err, result, ctx, config)
+            end,
             ["textDocument/diagnostic"] = function()
                 return { kind = "full", items = {} }
             end,
@@ -356,6 +387,156 @@ local function pick_and_sync_module()
     open_picker(manifest_modules(root))
 end
 
+-- ============================================================================
+-- Lathe server supervision
+--
+-- lathe.nvim starts one server per workspace and only *notifies* when it exits
+-- (`on_server_exit`); it never restarts it. Any unexpected exit -- a JVM killed
+-- under memory pressure, a crash, a server wedged past its shutdown timeout --
+-- therefore leaves every Java buffer without a client, and completion,
+-- definitions and hover stay dead until Neovim itself is restarted.
+--
+-- This adds the recovery the client misses:
+--   1. Attach a client that was missed by lathe.nvim's BufEnter net (the
+--      lazy-load FileType race, picker preview buffers, window switches).
+--   2. Re-attach automatically after the server exits unexpectedly, with a
+--      bounded backoff so a server that dies on every start cannot spin.
+--   3. `<leader>JR` / `:LatheRestart` for a server that is still running but no
+--      longer answers requests (the old fix was quitting Neovim).
+-- ============================================================================
+
+local LATHE = "lathe"
+local REATTACH_DELAY_MS = 1000
+local RESTART_WINDOW_MS = 5 * 60 * 1000
+local RESTART_MAX_ATTEMPTS = 3
+
+local restart_attempts = {} -- workspace root -> { n = integer, since = integer }
+
+--- Whether a recovery attempt fits the per-workspace budget. Only unexpected exits consume it.
+---@param root string
+---@return boolean
+local function restart_allowed(root)
+    local now = (vim.uv or vim.loop).now()
+    local state = restart_attempts[root]
+    if not state or now - state.since > RESTART_WINDOW_MS then
+        state = { n = 0, since = now }
+        restart_attempts[root] = state
+    end
+    if state.n >= RESTART_MAX_ATTEMPTS then
+        return false
+    end
+    state.n = state.n + 1
+    return true
+end
+
+--- The workspace root a Java buffer belongs to, or nil when it is not in a `.lathe` workspace.
+--- Mirrors lathe.nvim's own root_dir resolver: buffer path first, no cwd fallback.
+---@param bufnr integer
+---@return string?
+local function lathe_root(bufnr)
+    return require("lathe").get_root(bufnr)
+end
+
+--- Whether root has the launcher lathe.nvim's own startable() gate requires.
+---@param root string
+---@return boolean
+local function lathe_startable(root)
+    local dir = vim.env.LATHE_SERVER_DIR or vim.fs.joinpath(vim.fs.normalize(root), ".lathe")
+    return vim.fn.executable(vim.fs.joinpath(dir, "lathe-launcher.sh")) == 1
+end
+
+--- Attach Lathe to a Java buffer that has a usable workspace but no client. `lathe.start` reuses a
+--- client already running for the same root, so calling this on every buffer event is a no-op once
+--- attached (the get_clients short-circuit below).
+---@param bufnr integer
+local function ensure_lathe_attached(bufnr)
+    if not vim.api.nvim_buf_is_valid(bufnr) or not vim.api.nvim_buf_is_loaded(bufnr) then
+        return
+    end
+    if vim.bo[bufnr].buftype ~= "" or vim.bo[bufnr].filetype ~= "java" then
+        return
+    end
+    if #vim.lsp.get_clients({ name = LATHE, bufnr = bufnr }) > 0 then
+        return
+    end
+    local root = lathe_root(bufnr)
+    if root and lathe_startable(root) then
+        require("lathe").start(bufnr)
+    end
+end
+
+--- Re-attach the workspace after its server went away. Deferred so Neovim finishes detaching the
+--- old client first; budgeted so a server that dies on every start stops retrying and says why.
+---@param bufnr integer? buffer the dead client was attached to
+---@param root string? that client's workspace root
+local function recover_lathe(bufnr, root)
+    root = root or (bufnr and lathe_root(bufnr)) or nil
+    if not root or not lathe_startable(root) then
+        return
+    end
+    vim.defer_fn(function()
+        if vim.v.exiting ~= vim.NIL then
+            return
+        end
+        -- Another recovery path (or the user's own :LatheStart) may already have restored it.
+        if bufnr and vim.api.nvim_buf_is_valid(bufnr) and vim.lsp.get_clients({ name = LATHE, bufnr = bufnr })[1] then
+            return
+        end
+        for _, candidate in ipairs(vim.api.nvim_list_bufs()) do
+            if vim.bo[candidate].filetype == "java" and lathe_root(candidate) == root then
+                bufnr = candidate
+                break
+            end
+        end
+        if not bufnr then
+            return
+        end
+        if not restart_allowed(root) then
+            vim.notify_once(
+                ("Lathe: the language server keeps stopping (restarted %d times in %d minutes). "
+                    .. "See :LspLog, then run :LatheRestart once the cause is fixed."):format(
+                    RESTART_MAX_ATTEMPTS,
+                    RESTART_WINDOW_MS / 60000
+                ),
+                vim.log.levels.ERROR,
+                { title = "Lathe" }
+            )
+            return
+        end
+        ensure_lathe_attached(bufnr)
+    end, REATTACH_DELAY_MS)
+end
+
+--- Restart Lathe for a buffer: the escape hatch for a server that is still alive but has stopped
+--- answering requests (completion/hover silently empty). Starts it when no client is attached.
+---@param bufnr integer?
+local function lathe_restart(bufnr)
+    bufnr = bufnr or vim.api.nvim_get_current_buf()
+    if #vim.lsp.get_clients({ name = LATHE, bufnr = bufnr }) == 0 then
+        ensure_lathe_attached(bufnr)
+        return
+    end
+    -- `:lsp restart` is Client:_restart: it stops the old process and starts a new client with the
+    -- same config, re-attaching this buffer. Scoped to the buffer's window so it targets this client.
+    local ok = pcall(vim.api.nvim_buf_call, bufnr, function()
+        vim.cmd("lsp restart " .. LATHE)
+    end)
+    if not ok then
+        ensure_lathe_attached(bufnr)
+    end
+end
+
+--- Tell an unintended server exit apart from a clean or requested one.
+---@param code integer
+---@param signal integer
+---@return boolean
+local function exit_is_unexpected(code, signal)
+    if signal == 15 or code == 128 + 15 then
+        return false -- SIGTERM: Neovim stopping the client (:lsp stop/restart, :LspRestart, quit)
+    end
+    return not (code == 0 and (signal == 0 or signal == nil))
+end
+
 return {
     -- Run jdtls strictly for inlay hints alongside Lathe until Lathe implements EG-091
     {
@@ -391,6 +572,7 @@ return {
         ft = "java",
         cmd = {
             "LatheStart",
+            "LatheRestart",
             "LatheInit",
             "LatheSync",
             "LatheSyncModule",
@@ -405,6 +587,7 @@ return {
             { "<leader>Ji", "<cmd>LatheInit<cr>", desc = "Init project (.lathe/)" },
             { "<leader>JI", "<cmd>LatheInit!<cr>", desc = "Force re-init project" },
             { "<leader>JS", "<cmd>LatheStart<cr>", desc = "Start Lathe server" },
+            { "<leader>JR", "<cmd>LatheRestart<cr>", desc = "Restart Lathe server (stuck/dead)" },
             { "<leader>Js", "<cmd>LatheSync<cr>", desc = "Sync full workspace" },
             { "<leader>Jm", "<cmd>LatheSyncModule<cr>", desc = "Sync current module" },
             { "<leader>JO", "<cmd>LatheSyncOpen<cr>", desc = "Sync open-buffer modules" },
@@ -444,6 +627,94 @@ return {
         end,
         config = function(_, opts)
             require("lathe").setup(opts)
+
+            -- lathe.nvim only notifies when its server exits (on_server_exit); recover instead, so a
+            -- killed or crashed server no longer means quitting Neovim to get completion back.
+            vim.lsp.config("lathe", {
+                on_exit = function(code, signal, client_id)
+                    if not exit_is_unexpected(code, signal) then
+                        return
+                    end
+                    local client = vim.lsp.get_client_by_id(client_id)
+                    local root = client and client.root_dir or nil
+                    local bufnr = client and next(client.attached_buffers or {}) or nil
+                    local reason = (signal and signal ~= 0) and ("signal " .. signal) or ("code " .. code)
+                    -- on_exit runs in a fast event: API calls (vim.notify, vim.fn) belong on the loop.
+                    vim.schedule(function()
+                        if vim.v.exiting ~= vim.NIL then
+                            return
+                        end
+                        vim.notify(
+                            "Lathe: language server exited (" .. reason .. "); restarting it — see :LspLog.",
+                            vim.log.levels.WARN,
+                            { title = "Lathe" }
+                        )
+                        recover_lathe(bufnr, root)
+                    end)
+                end,
+            })
+
+            local supervisor = vim.api.nvim_create_augroup("LatheSupervision", { clear = true })
+
+            -- `vim.lsp.enable` registers its FileType handler inside setup(), which on a lazy-loaded
+            -- first buffer can happen after that FileType already fired; re-check once the event
+            -- loop turns. BufWinEnter/InsertLeave cover buffers attached through a picker preview or
+            -- a window switch that lathe.nvim's BufEnter net never saw.
+            vim.api.nvim_create_autocmd({ "InsertLeave", "BufWinEnter" }, {
+                group = supervisor,
+                pattern = "*.java",
+                callback = function(args)
+                    vim.schedule(function()
+                        ensure_lathe_attached(args.buf)
+                    end)
+                end,
+            })
+            vim.api.nvim_create_autocmd("FileType", {
+                group = supervisor,
+                pattern = "java",
+                callback = function(args)
+                    vim.schedule(function()
+                        ensure_lathe_attached(args.buf)
+                    end)
+                end,
+            })
+
+            vim.api.nvim_create_user_command("LatheRestart", function()
+                lathe_restart(vim.api.nvim_get_current_buf())
+            end, {
+                desc = "Lathe: restart the language server (stuck or dead client)",
+            })
+
+            -- Safety net for clients started before the on_exit override above: the first buffer of
+            -- a lazy-loaded session is started from a config deep-copied inside lathe.setup(), so it
+            -- keeps lathe.nvim's notify-only on_exit. A buffer left without any Lathe client after a
+            -- detach is re-attached. `:lsp stop` / `:lsp restart` set _is_stopping before stopping,
+            -- so a deliberate stop is not fought (best effort: private Client field).
+            vim.api.nvim_create_autocmd("LspDetach", {
+                group = supervisor,
+                callback = function(args)
+                    if vim.v.exiting ~= vim.NIL then
+                        return
+                    end
+                    local client = vim.lsp.get_client_by_id(args.data.client_id)
+                    if not client or client.name ~= LATHE or client._is_stopping then
+                        return
+                    end
+                    local buf = args.buf
+                    vim.defer_fn(function()
+                        if vim.v.exiting ~= vim.NIL then
+                            return
+                        end
+                        if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
+                            return
+                        end
+                        if vim.lsp.get_clients({ name = LATHE, bufnr = buf })[1] then
+                            return
+                        end
+                        recover_lathe(buf, client.root_dir)
+                    end, REATTACH_DELAY_MS)
+                end,
+            })
 
             -- Scope server-triggered build-file sync prompts (`lathe/sync`) to open-buffer modules
             -- instead of running a full 100+ module sync automatically.
@@ -493,6 +764,14 @@ return {
                 end,
             })
         end,
+    },
+
+    {
+        -- The clangd extra gives nvim-dap an `opts` function, and lazy.nvim turns that into
+        -- require("dap").setup(), which nvim-dap does not have. nvim-dap needs no setup call
+        -- (Lathe's debug path uses it directly), so an empty config skips it.
+        "mfussenegger/nvim-dap",
+        config = function() end,
     },
 
     -- Wire Lathe's neotest adapter automatically if nvim-neotest/neotest is enabled later

@@ -60,6 +60,21 @@ return {
 
     {
         "bergholmm/cursor-dark.nvim",
+        -- The colorscheme hardcodes an opaque background for the editor area;
+        -- no config option exists, so clear just the buffer highlights after
+        -- it loads. Float/statusline/tabline backgrounds stay opaque.
+        config = function()
+            vim.api.nvim_create_autocmd("ColorScheme", {
+                group = vim.api.nvim_create_augroup("user_cursor_dark_transparent_buffer", { clear = true }),
+                pattern = "cursor-dark",
+                callback = function()
+                    for _, group in ipairs({ "Normal", "NormalNC", "SignColumn", "FoldColumn" }) do
+                        local hl = vim.api.nvim_get_hl(0, { name = group })
+                        vim.api.nvim_set_hl(0, group, vim.tbl_extend("force", hl, { bg = "none" }))
+                    end
+                end,
+            })
+        end,
     },
 
     {
@@ -71,7 +86,7 @@ return {
                 set_dark_mode = function()
                     vim.api.nvim_set_option_value("background", "dark", {})
                     -- vim.cmd("colorscheme tokyonight-night")
-                    vim.cmd("colorscheme cursor-dark")
+                    vim.cmd.colorscheme("cursor-dark")
                 end,
                 set_light_mode = function()
                     vim.api.nvim_set_option_value("background", "light", {})

@@ -42,6 +42,13 @@ require("lazy").setup({
         border = "rounded",
     },
     install = { colorscheme = { "ayu", "tokyonight", "habamax" } },
+    -- A Ctrl-Z'd nvim has no UI attached, so lazy mistakes it for --headless and
+    -- io.write()s checker logs straight onto the shared tty. Only keep that
+    -- output for real `nvim --headless` runs (e.g. "+Lazy! sync").
+    headless = (function()
+        local real = vim.tbl_contains(vim.v.argv, "--headless")
+        return { process = real, log = real, task = real, colors = real }
+    end)(),
     checker = {
         enabled = true, -- check for plugin updates periodically
         notify = false, -- notify on update
